@@ -25,6 +25,7 @@
 * [プロジェクト全体概要](wiki/overview.md)
 * [要件定義](wiki/requirements.md)
 * [コーディング規約（Rust）](wiki/coding-conventions.md)
+* [形式手法検証の適用境界とテスト使い分けガイド](wiki/verification-boundaries.md)
 * [API規約](wiki/api.md)
 * [インフラ規約（AWS SAM・サーバレスアーキテクチャ）](wiki/infrastructure.md)
 * [DB規約（Liquibase・Aurora DSQL・SeaORM）](wiki/database.md)
