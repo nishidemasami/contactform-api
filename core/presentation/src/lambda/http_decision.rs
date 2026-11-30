@@ -4,12 +4,19 @@
 //! エラーからHTTPステータスコード・公開メッセージへのサニタイズ変換）を、
 //! AWS SDK・Tokio・SeaORM等の外部クレートから完全に独立した Verified Core として提供する。
 //!
+//! ## SSoT（Single Source of Truth）と型安全な列挙型設計
+//!
+//! - HTTPメソッド名（`OPTIONS`, `POST`, `GET`）およびAPIパス（`INQUIRY_PATH`, `INQUIRIES_PATH`）は
+//!   単一の `&[u8]` スライス定数として定義し、実行時比較と Verus 仕様関数の双方で共有する（`seq![...]` の二重管理を排除）。
+//! - 既知メソッド・既知パスを `HttpMethod`・`ApiPath` 列挙型へパースしたうえで `decide_route` により網羅的に分岐することで、
+//!   エンドポイントやメソッド追加時の分岐漏れをコンパイラと形式検証の双方で検出できる。
+//!
 //! ## 形式検証（Verus + Kani）と保証スコープ
 //!
 //! | ツール | 主な証明内容 |
 //! |---|---|
-//! | **Verus**（`--no-cheating`） | Lambda到達リクエストにおける任意長 `(method, path)` のルーティング全域性（既知パスの `OPTIONS` `204`・未知パスの `404`・単数/複数パス混同不在）、HTTPステータス境界、インフラ詳細エラーの非漏洩（不可識別性） |
-//! | **Kani** | `bytes_eq` と標準スライス比較の一致、`route_method_and_path` と標準文字列パターンマッチの同値性、公開エラーメッセージ文字列の検証 |
+//! | **Verus**（`--no-cheating`） | SSoT定数に基づく `HttpMethod` / `ApiPath` 双方向仕様一致、Lambda到達リクエストにおける任意長 `(method, path)` のルーティング全域性（既知パスの `OPTIONS` `204`・未知パスの `404`・単数/複数パス混同不在）、HTTPステータス境界、インフラ詳細エラーの非漏洩（不可識別性） |
+//! | **Kani** | `bytes_eq` と標準スライス比較の一致、`HttpMethod` / `ApiPath` のラウンドトリップ同値性、`route_method_and_path` と標準文字列パターンマッチの同値性、公開エラーメッセージ文字列の検証 |
 //!
 //! > **デプロイ環境の境界に関する注記**:
 //! > AWS本番/ステージング環境（`api/template.yaml` の `AWS::Serverless::HttpApi`）では `CorsConfiguration` が有効であるため、
@@ -22,6 +29,9 @@
 //! ```text
 //! `router::route`
 //!   └─▶ `route_method_and_path` / `route_bytes`（Verus + Kani 検証済）
+//!         ├─▶ `parse_http_method` → `Option<HttpMethod>`（SSoT定数 `OPTIONS` / `POST` / `GET`）
+//!         ├─▶ `parse_api_path`    → `Option<ApiPath>`（SSoT定数 `INQUIRY_PATH` / `INQUIRIES_PATH`）
+//!         └─▶ `decide_route`      → `Route`
 //!
 //! `inquiry_handler::handler` / `create_inquiry`
 //!   ├─▶ `static_route_status_code`（Verus + Kani 検証済）
@@ -34,12 +44,87 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// 単一のバイト文字列リテラル（SSoT）から、実行時スライス定数（`const NAME: &[u8] = b"...";`）と
+/// Verus 検証用の仕様関数（`Seq<u8>`）を一括定義する内部マクロ。
+///
+/// Verus では配列参照 `&[u8; N]` からスライス `&[u8]` への型強制（`array_as_slice`）が
+/// `exec` モード限定であるため、通常のスライス定数をそのまま `spec` 文脈で評価できない。
+/// 本マクロによりリテラルの二重記述（`seq![...]` の手書き）を排除し SSoT を保証する。
+macro_rules! define_ssot_byte_consts {
+    ($(
+        $(#[$meta:meta])*
+        $vis:vis const $name:ident: &[u8] = $lit:literal => $spec_fn:ident;
+    )+) => {
+        $(
+            $(#[$meta])*
+            #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(
+                ensures
+                    $name@ == $spec_fn(),
+            ))]
+            $vis const $name: &[u8] = $lit;
+
+            #[cfg(verus_keep_ghost)]
+            verus! {
+                #[doc = concat!("`", stringify!($name), "` のバイト列仕様（SSoT定数から導出）")]
+                pub open spec fn $spec_fn() -> Seq<u8> {
+                    $lit@
+                }
+            }
+        )+
+    };
+}
+
 /// JSONリクエストボディの最大許容バイト数（64 KiB）
 ///
 /// ドメイン上限（氏名100文字 + メール254文字 + 本文5,000文字 = 最大約21KB UTF-8 + JSONエスケープ）に
 /// 対して十分な余裕を持ちつつ、128MB Lambdaでの過大ペイロード解析によるメモリ圧迫を防ぐ。
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const MAX_REQUEST_BODY_BYTES: usize = 65_536;
+
+define_ssot_byte_consts! {
+    /// HTTP `OPTIONS` メソッドのバイト列定数（SSoT）
+    pub const OPTIONS: &[u8] = b"OPTIONS" => options_method_spec;
+
+    /// HTTP `POST` メソッドのバイト列定数（SSoT）
+    pub const POST: &[u8] = b"POST" => post_method_spec;
+
+    /// HTTP `GET` メソッドのバイト列定数（SSoT）
+    pub const GET: &[u8] = b"GET" => get_method_spec;
+
+    /// 問い合わせ作成エンドポイント `"/api/v1/inquiry"` のパス定数（SSoT）
+    pub const INQUIRY_PATH: &[u8] = b"/api/v1/inquiry" => inquiry_path_spec;
+
+    /// 問い合わせ一覧エンドポイント `"/api/v1/inquiries"` のパス定数（SSoT）
+    pub const INQUIRIES_PATH: &[u8] = b"/api/v1/inquiries" => inquiries_path_spec;
+}
+
+/// ルーティング判定で識別する既知のHTTPメソッド
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    /// `OPTIONS`（CORSプリフライト等）
+    Options,
+    /// `POST`（リソース作成）
+    Post,
+    /// `GET`（リソース取得）
+    Get,
+}
+
+/// 未対応または未知のHTTPメソッドを表す変換エラー
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownHttpMethod;
+
+/// ルーティング判定で識別する既知のAPIパス
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiPath {
+    /// `"/api/v1/inquiry"`（単数：問い合わせ作成エンドポイント）
+    Inquiry,
+    /// `"/api/v1/inquiries"`（複数：問い合わせ一覧エンドポイント）
+    Inquiries,
+}
+
+/// 未定義のAPIパスを表す変換エラー
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownApiPath;
 
 /// ルート定義
 ///
@@ -114,6 +199,12 @@ impl PublicErrorMessage {
 verus! {
 
 #[verifier::external_type_specification]
+pub struct ExHttpMethod(HttpMethod);
+
+#[verifier::external_type_specification]
+pub struct ExApiPath(ApiPath);
+
+#[verifier::external_type_specification]
 pub struct ExRoute(Route);
 
 #[verifier::external_type_specification]
@@ -125,40 +216,37 @@ pub struct ExRepositoryFailureKind(RepositoryFailureKind);
 #[verifier::external_type_specification]
 pub struct ExPublicErrorMessage(PublicErrorMessage);
 
-/// `"OPTIONS"` のバイト列仕様
-pub open spec fn options_method_spec() -> Seq<u8> {
-    seq![b'O', b'P', b'T', b'I', b'O', b'N', b'S']
+/// `HttpMethod` に対応するバイト列仕様
+pub open spec fn http_method_bytes_spec(method: HttpMethod) -> Seq<u8> {
+    match method {
+        HttpMethod::Options => options_method_spec(),
+        HttpMethod::Post => post_method_spec(),
+        HttpMethod::Get => get_method_spec(),
+    }
 }
 
-/// `"POST"` のバイト列仕様
-pub open spec fn post_method_spec() -> Seq<u8> {
-    seq![b'P', b'O', b'S', b'T']
-}
-
-/// `"GET"` のバイト列仕様
-pub open spec fn get_method_spec() -> Seq<u8> {
-    seq![b'G', b'E', b'T']
-}
-
-/// `"/api/v1/inquiry"` のバイト列仕様
-pub open spec fn inquiry_path_spec() -> Seq<u8> {
-    seq![
-        b'/', b'a', b'p', b'i', b'/', b'v', b'1', b'/',
-        b'i', b'n', b'q', b'u', b'i', b'r', b'y',
-    ]
-}
-
-/// `"/api/v1/inquiries"` のバイト列仕様
-pub open spec fn inquiries_path_spec() -> Seq<u8> {
-    seq![
-        b'/', b'a', b'p', b'i', b'/', b'v', b'1', b'/',
-        b'i', b'n', b'q', b'u', b'i', b'r', b'i', b'e', b's',
-    ]
+/// `ApiPath` に対応するバイト列仕様
+pub open spec fn api_path_bytes_spec(path: ApiPath) -> Seq<u8> {
+    match path {
+        ApiPath::Inquiry => inquiry_path_spec(),
+        ApiPath::Inquiries => inquiries_path_spec(),
+    }
 }
 
 /// 既知のAPIパスであるかの仕様
 pub open spec fn is_known_api_path_spec(path: Seq<u8>) -> bool {
     path == inquiry_path_spec() || path == inquiries_path_spec()
+}
+
+/// パース済み `(Option<HttpMethod>, Option<ApiPath>)` に対するルーティング決定仕様
+pub open spec fn decide_route_spec(method: Option<HttpMethod>, path: Option<ApiPath>) -> Route {
+    match (path, method) {
+        (None, _) => Route::NotFound,
+        (Some(_), Some(HttpMethod::Options)) => Route::Options,
+        (Some(ApiPath::Inquiry), Some(HttpMethod::Post)) => Route::CreateInquiry,
+        (Some(ApiPath::Inquiries), Some(HttpMethod::Get)) => Route::FindInquiries,
+        (Some(ApiPath::Inquiry), _) | (Some(ApiPath::Inquiries), _) => Route::MethodNotAllowed,
+    }
 }
 
 /// 許可されたHTTPステータスコード集合の仕様
@@ -204,6 +292,79 @@ pub open spec fn decide_public_error_spec(category: UsecaseErrorCategory) -> (i6
 
 }
 
+impl HttpMethod {
+    /// 対応するHTTPメソッド名のバイトスライス定数（SSoT）を返す
+    #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
+        ensures
+            res@ == http_method_bytes_spec(self),
+    ))]
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Options => OPTIONS,
+            Self::Post => POST,
+            Self::Get => GET,
+        }
+    }
+}
+
+impl From<HttpMethod> for &'static [u8] {
+    fn from(method: HttpMethod) -> Self {
+        method.as_bytes()
+    }
+}
+
+impl core::convert::TryFrom<&[u8]> for HttpMethod {
+    type Error = UnknownHttpMethod;
+
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
+        parse_http_method(value).ok_or(UnknownHttpMethod)
+    }
+}
+
+impl core::convert::TryFrom<&str> for HttpMethod {
+    type Error = UnknownHttpMethod;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        parse_http_method(value.as_bytes()).ok_or(UnknownHttpMethod)
+    }
+}
+
+impl ApiPath {
+    /// 対応するAPIパスのバイトスライス定数（SSoT）を返す
+    #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
+        ensures
+            res@ == api_path_bytes_spec(self),
+    ))]
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Inquiry => INQUIRY_PATH,
+            Self::Inquiries => INQUIRIES_PATH,
+        }
+    }
+}
+
+impl From<ApiPath> for &'static [u8] {
+    fn from(path: ApiPath) -> Self {
+        path.as_bytes()
+    }
+}
+
+impl core::convert::TryFrom<&[u8]> for ApiPath {
+    type Error = UnknownApiPath;
+
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
+        parse_api_path(value).ok_or(UnknownApiPath)
+    }
+}
+
+impl core::convert::TryFrom<&str> for ApiPath {
+    type Error = UnknownApiPath;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        parse_api_path(value.as_bytes()).ok_or(UnknownApiPath)
+    }
+}
+
 /// 2つのバイトスライスが完全に等しいか判定する
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
     ensures
@@ -242,148 +403,91 @@ pub fn bytes_eq(lhs: &[u8], rhs: &[u8]) -> bool {
     true
 }
 
-/// メソッドが `"OPTIONS"` であるか判定する
+/// バイトスライスから既知の [`HttpMethod`] を識別する
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
     ensures
-        res <==> (method@ == options_method_spec()),
+        forall|m: HttpMethod|
+            (res == Some(m)) <==> (method@ == #[trigger] http_method_bytes_spec(m)),
+        (res == Some(HttpMethod::Options)) <==> (method@ == options_method_spec()),
+        (res == Some(HttpMethod::Post)) <==> (method@ == post_method_spec()),
+        (res == Some(HttpMethod::Get)) <==> (method@ == get_method_spec()),
+        res.is_none() <==> (
+            method@ != options_method_spec()
+                && method@ != post_method_spec()
+                && method@ != get_method_spec()
+        ),
 ))]
-pub fn is_options_method(method: &[u8]) -> bool {
-    let matched: bool = method.len() == 7
-        && method[0] == b'O'
-        && method[1] == b'P'
-        && method[2] == b'T'
-        && method[3] == b'I'
-        && method[4] == b'O'
-        && method[5] == b'N'
-        && method[6] == b'S';
-
+pub fn parse_http_method(method: &[u8]) -> Option<HttpMethod> {
     #[cfg(verus_keep_ghost)]
     verus_builtin_macros::verus_proof_expr!({
         proof! {
-            if matched {
-                assert(method@ =~= options_method_spec());
-            }
+            lemma_http_methods_distinct();
         }
     });
 
-    matched
+    if bytes_eq(method, HttpMethod::Options.as_bytes()) {
+        Some(HttpMethod::Options)
+    } else if bytes_eq(method, HttpMethod::Post.as_bytes()) {
+        Some(HttpMethod::Post)
+    } else if bytes_eq(method, HttpMethod::Get.as_bytes()) {
+        Some(HttpMethod::Get)
+    } else {
+        None
+    }
 }
 
-/// メソッドが `"POST"` であるか判定する
+/// バイトスライスから既知の [`ApiPath`] を識別する
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
     ensures
-        res <==> (method@ == post_method_spec()),
+        forall|p: ApiPath|
+            (res == Some(p)) <==> (path@ == #[trigger] api_path_bytes_spec(p)),
+        (res == Some(ApiPath::Inquiry)) <==> (path@ == inquiry_path_spec()),
+        (res == Some(ApiPath::Inquiries)) <==> (path@ == inquiries_path_spec()),
+        res.is_none() <==> !is_known_api_path_spec(path@),
 ))]
-pub fn is_post_method(method: &[u8]) -> bool {
-    let matched: bool = method.len() == 4
-        && method[0] == b'P'
-        && method[1] == b'O'
-        && method[2] == b'S'
-        && method[3] == b'T';
-
+pub fn parse_api_path(path: &[u8]) -> Option<ApiPath> {
     #[cfg(verus_keep_ghost)]
     verus_builtin_macros::verus_proof_expr!({
         proof! {
-            if matched {
-                assert(method@ =~= post_method_spec());
-            }
+            lemma_inquiry_paths_distinct();
         }
     });
 
-    matched
+    if bytes_eq(path, ApiPath::Inquiry.as_bytes()) {
+        Some(ApiPath::Inquiry)
+    } else if bytes_eq(path, ApiPath::Inquiries.as_bytes()) {
+        Some(ApiPath::Inquiries)
+    } else {
+        None
+    }
 }
 
-/// メソッドが `"GET"` であるか判定する
+/// パース済みの [`HttpMethod`] と [`ApiPath`] の組合せからルートを純粋決定する
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
     ensures
-        res <==> (method@ == get_method_spec()),
+        res == decide_route_spec(method, path),
+        res == Route::NotFound <==> path.is_none(),
+        res == Route::Options <==> (path.is_some() && method == Some(HttpMethod::Options)),
+        res == Route::CreateInquiry
+            <==> (path == Some(ApiPath::Inquiry) && method == Some(HttpMethod::Post)),
+        res == Route::FindInquiries
+            <==> (path == Some(ApiPath::Inquiries) && method == Some(HttpMethod::Get)),
+        res == Route::MethodNotAllowed <==> (
+            method != Some(HttpMethod::Options)
+                && (
+                    (path == Some(ApiPath::Inquiry) && method != Some(HttpMethod::Post))
+                        || (path == Some(ApiPath::Inquiries) && method != Some(HttpMethod::Get))
+                )
+        ),
 ))]
-pub fn is_get_method(method: &[u8]) -> bool {
-    let matched: bool =
-        method.len() == 3 && method[0] == b'G' && method[1] == b'E' && method[2] == b'T';
-
-    #[cfg(verus_keep_ghost)]
-    verus_builtin_macros::verus_proof_expr!({
-        proof! {
-            if matched {
-                assert(method@ =~= get_method_spec());
-            }
-        }
-    });
-
-    matched
-}
-
-/// パスが `"/api/v1/inquiry"` であるか判定する
-#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
-    ensures
-        res <==> (path@ == inquiry_path_spec()),
-))]
-pub fn is_inquiry_path(path: &[u8]) -> bool {
-    let matched: bool = path.len() == 15
-        && path[0] == b'/'
-        && path[1] == b'a'
-        && path[2] == b'p'
-        && path[3] == b'i'
-        && path[4] == b'/'
-        && path[5] == b'v'
-        && path[6] == b'1'
-        && path[7] == b'/'
-        && path[8] == b'i'
-        && path[9] == b'n'
-        && path[10] == b'q'
-        && path[11] == b'u'
-        && path[12] == b'i'
-        && path[13] == b'r'
-        && path[14] == b'y';
-
-    #[cfg(verus_keep_ghost)]
-    verus_builtin_macros::verus_proof_expr!({
-        proof! {
-            if matched {
-                assert(path@ =~= inquiry_path_spec());
-            }
-        }
-    });
-
-    matched
-}
-
-/// パスが `"/api/v1/inquiries"` であるか判定する
-#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(res =>
-    ensures
-        res <==> (path@ == inquiries_path_spec()),
-))]
-pub fn is_inquiries_path(path: &[u8]) -> bool {
-    let matched: bool = path.len() == 17
-        && path[0] == b'/'
-        && path[1] == b'a'
-        && path[2] == b'p'
-        && path[3] == b'i'
-        && path[4] == b'/'
-        && path[5] == b'v'
-        && path[6] == b'1'
-        && path[7] == b'/'
-        && path[8] == b'i'
-        && path[9] == b'n'
-        && path[10] == b'q'
-        && path[11] == b'u'
-        && path[12] == b'i'
-        && path[13] == b'r'
-        && path[14] == b'i'
-        && path[15] == b'e'
-        && path[16] == b's';
-
-    #[cfg(verus_keep_ghost)]
-    verus_builtin_macros::verus_proof_expr!({
-        proof! {
-            if matched {
-                assert(path@ =~= inquiries_path_spec());
-            }
-        }
-    });
-
-    matched
+pub const fn decide_route(method: Option<HttpMethod>, path: Option<ApiPath>) -> Route {
+    match (path, method) {
+        (None, _) => Route::NotFound,
+        (Some(ApiPath::Inquiry | ApiPath::Inquiries), Some(HttpMethod::Options)) => Route::Options,
+        (Some(ApiPath::Inquiry), Some(HttpMethod::Post)) => Route::CreateInquiry,
+        (Some(ApiPath::Inquiries), Some(HttpMethod::Get)) => Route::FindInquiries,
+        (Some(ApiPath::Inquiry | ApiPath::Inquiries), _) => Route::MethodNotAllowed,
+    }
 }
 
 /// HTTPメソッドとパスのバイト列からルートを決定する（Lambdaハンドラー到達リクエスト対象）
@@ -416,29 +520,9 @@ pub fn is_inquiries_path(path: &[u8]) -> bool {
         ),
 ))]
 pub fn route_bytes(method: &[u8], path: &[u8]) -> Route {
-    let on_inquiry: bool = is_inquiry_path(path);
-    if on_inquiry {
-        if is_options_method(method) {
-            return Route::Options;
-        }
-        if is_post_method(method) {
-            return Route::CreateInquiry;
-        }
-        return Route::MethodNotAllowed;
-    }
-
-    let on_inquiries: bool = is_inquiries_path(path);
-    if on_inquiries {
-        if is_options_method(method) {
-            return Route::Options;
-        }
-        if is_get_method(method) {
-            return Route::FindInquiries;
-        }
-        return Route::MethodNotAllowed;
-    }
-
-    Route::NotFound
+    let parsed_method: Option<HttpMethod> = parse_http_method(method);
+    let parsed_path: Option<ApiPath> = parse_api_path(path);
+    decide_route(parsed_method, parsed_path)
 }
 
 /// HTTPメソッドとパス文字列からルートを決定する
@@ -526,6 +610,18 @@ pub const fn decide_public_error(category: UsecaseErrorCategory) -> (i64, Public
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// 補題: 既知HTTPメソッド3種（`OPTIONS`: 7バイト、`POST`: 4バイト、`GET`: 3バイト）は決して混同されない
+pub proof fn lemma_http_methods_distinct()
+    ensures
+        options_method_spec() != post_method_spec(),
+        options_method_spec() != get_method_spec(),
+        post_method_spec() != get_method_spec(),
+{
+    assert(options_method_spec().len() == 7);
+    assert(post_method_spec().len() == 4);
+    assert(get_method_spec().len() == 3);
+}
+
 /// 補題: 単数形 `/api/v1/inquiry`（15バイト）と複数形 `/api/v1/inquiries`（17バイト）は決して混同されない
 pub proof fn lemma_inquiry_paths_distinct()
     ensures
@@ -564,6 +660,8 @@ pub proof fn lemma_sensitive_repository_errors_indistinguishable(
 
 #[cfg(kani)]
 mod kani_proofs {
+    use core::convert::TryFrom;
+
     use super::*;
 
     /// 証明: `bytes_eq` が任意のバイトスライス（最大 6 バイト）において標準の `==` と完全一致すること
@@ -580,6 +678,32 @@ mod kani_proofs {
         let lhs: &[u8] = &lhs_buf[..lhs_len];
         let rhs: &[u8] = &rhs_buf[..rhs_len];
         assert_eq!(bytes_eq(lhs, rhs), lhs == rhs);
+    }
+
+    /// 証明: SSoT定数と `HttpMethod` / `ApiPath` 列挙型の `as_bytes`・`parse_*`・`TryFrom` が
+    /// 全バリアントで完全な双方向一致（ラウンドトリップ）を満たすこと
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn proof_ssot_enums_roundtrip_and_try_from() {
+        let methods: [HttpMethod; 3] = [HttpMethod::Options, HttpMethod::Post, HttpMethod::Get];
+        let mut mi: usize = 0;
+        while mi < methods.len() {
+            let m: HttpMethod = methods[mi];
+            let raw: &[u8] = m.as_bytes();
+            assert_eq!(parse_http_method(raw), Some(m));
+            assert_eq!(HttpMethod::try_from(raw), Ok(m));
+            mi += 1;
+        }
+
+        let paths: [ApiPath; 2] = [ApiPath::Inquiry, ApiPath::Inquiries];
+        let mut pi: usize = 0;
+        while pi < paths.len() {
+            let p: ApiPath = paths[pi];
+            let raw: &[u8] = p.as_bytes();
+            assert_eq!(parse_api_path(raw), Some(p));
+            assert_eq!(ApiPath::try_from(raw), Ok(p));
+            pi += 1;
+        }
     }
 
     /// 証明: 既知メソッド・パス・近似パス・空文字を含む全組合せで
@@ -626,21 +750,15 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(20)]
     fn proof_options_routing_and_body_precheck() {
-        assert_eq!(route_bytes(b"OPTIONS", b"/api/v1/inquiry"), Route::Options);
-        assert_eq!(
-            route_bytes(b"OPTIONS", b"/api/v1/inquiries"),
-            Route::Options
-        );
+        assert_eq!(route_bytes(OPTIONS, INQUIRY_PATH), Route::Options);
+        assert_eq!(route_bytes(OPTIONS, INQUIRIES_PATH), Route::Options);
         assert_eq!(static_route_status_code(Route::Options), Some(204));
 
         let path_buf: [u8; 14] = kani::any();
         let path_len: usize = kani::any();
         kani::assume(path_len <= path_buf.len());
         // 14バイト以下は 15バイトの `/api/v1/inquiry` にも 17バイトの `/api/v1/inquiries` にも一致しない
-        assert_eq!(
-            route_bytes(b"OPTIONS", &path_buf[..path_len]),
-            Route::NotFound
-        );
+        assert_eq!(route_bytes(OPTIONS, &path_buf[..path_len]), Route::NotFound);
 
         let body_len: usize = kani::any();
         let is_b64: bool = kani::any();
@@ -684,6 +802,26 @@ mod kani_proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssot定数とhttp_methodおよびapi_path列挙型が相互変換できる() {
+        assert_eq!(HttpMethod::Options.as_bytes(), OPTIONS);
+        assert_eq!(HttpMethod::Post.as_bytes(), POST);
+        assert_eq!(HttpMethod::Get.as_bytes(), GET);
+        assert_eq!(HttpMethod::try_from("OPTIONS"), Ok(HttpMethod::Options));
+        assert_eq!(HttpMethod::try_from("POST"), Ok(HttpMethod::Post));
+        assert_eq!(HttpMethod::try_from("GET"), Ok(HttpMethod::Get));
+        assert_eq!(HttpMethod::try_from("DELETE"), Err(UnknownHttpMethod));
+
+        assert_eq!(ApiPath::Inquiry.as_bytes(), INQUIRY_PATH);
+        assert_eq!(ApiPath::Inquiries.as_bytes(), INQUIRIES_PATH);
+        assert_eq!(ApiPath::try_from("/api/v1/inquiry"), Ok(ApiPath::Inquiry));
+        assert_eq!(
+            ApiPath::try_from("/api/v1/inquiries"),
+            Ok(ApiPath::Inquiries)
+        );
+        assert_eq!(ApiPath::try_from("/unknown"), Err(UnknownApiPath));
+    }
 
     #[test]
     fn optionsメソッドは既知パスで204かつ未知パスで404になる() {
