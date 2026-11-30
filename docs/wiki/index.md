@@ -26,6 +26,7 @@
 | ページ | 概要 | 最終更新 |
 |---|---|---|
 | [coding-conventions.md](./coding-conventions.md) | コーディング規約（Rust・クリーンアーキテクチャ・DDD・`no_std`・形式手法検証）| 2026-11-28 |
+| [verification-boundaries.md](./verification-boundaries.md) | 形式手法検証（Verus / Kani）と `cargo test` の適用境界・使い分けガイド | 2026-11-28 |
 | [api.md](./api.md) | API規約（Lambda最適化・DBアクセス制限・バリデーション仕様）| 2026-11-28 |
 | [infrastructure.md](./infrastructure.md) | インフラ規約（AWS SAM・サーバレス構成）| 2026-08-16 |
 | [database.md](./database.md) | DB規約（Liquibase・Aurora DSQL・SeaORM）| 2026-11-27 |

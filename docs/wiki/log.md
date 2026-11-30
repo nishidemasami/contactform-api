@@ -31,3 +31,9 @@ append-onlyの操作記録。既存エントリは編集・削除しない。
 
 - 更新したウィキページ: api.md, frontend.md, coding-conventions.md, index.md, log.md（および raw/00000011_形式手法による検証.md）
 - 概要: OpenAPI の `CreateInquiryRequest.email` 生入力制約の整合化と `api/openapi.yaml` 再生成、API Gateway HTTP API の CORS 自動応答と Lambda ルーティング保証スコープの明確化、フロントエンドの `<form onSubmit>` + `reportValidity()` 接続および UTF-16 `maxLength` から Unicode コードポイント単位制限への移行、`trim_utf8_range` の全非空白文字保持証明とメールアドレス RFC 構文仕様の完全同値（`<==>`）証明への強化を実施し、ドキュメントへ反映した。
+
+## [2026-11-28] query | `*.rs` の `cargo test` 限定対象と Verus / Kani 検証境界の整理
+
+- 参照ページ: coding-conventions.md, known-issues.md, raw/00000011_形式手法による検証.md（および全 `*.rs`）
+- 更新したウィキページ: verification-boundaries.md（新規）, coding-conventions.md, index.md, log.md
+- 概要: リポジトリ内の全 `*.rs` を棚卸し、`cargo test` のみで検証している理由（外部 I/O・実 DB 契約・薄い接着コード・型定義のみ）と、Verus で検証できなくなる目安・Kani でも検証できなくなる目安・新規コード追加時の判断フローを `verification-boundaries.md` としてナレッジ化した。

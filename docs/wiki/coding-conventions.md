@@ -231,6 +231,7 @@ Verus 導入には以下の 2 つのアプローチがある。
 
 ## 関連ページ
 
+- [verification-boundaries.md](./verification-boundaries.md) — 形式手法検証（Verus / Kani）と `cargo test` の適用境界・使い分けガイド
 - [api.md](./api.md) — API規約（Lambda最適化含む）
 - [database.md](./database.md) — DB規約（SeaORM）
 - [cicd.md](./cicd.md) — CI/CD規約（Validateジョブでの形式検証実行）

@@ -49,6 +49,8 @@
   - **概要**: フロントエンドSPAおよびレビュー資料配信用S3バケットを管理する永続インフラ（retainedサブシステム）の解説。
 - [review-process.md](./wiki/review-process.md)
   - **概要**: プルリクエスト開発フロー、自動テスト・カバレッジ検証、プレビュー環境自動生成とレビュープロセス。
+- [verification-boundaries.md](./wiki/verification-boundaries.md)
+  - **概要**: `cargo test` のみで検証している `*.rs` の理由と、Verus / Kani で検証できなくなる目安・テスト使い分け判断フローのナレッジガイド。
 
 ---
 
