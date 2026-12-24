@@ -315,12 +315,12 @@ mod tests {
 
     #[async_trait]
     impl InquiryRepository for MockInquiryRepository {
-        async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError> {
+        async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError> {
             let err: Option<InquiryRepositoryError> = self.error_to_return.lock().unwrap().clone();
             if let Some(e) = err {
                 return Err(e);
             }
-            Ok(inquiry)
+            Ok(inquiry.id().clone())
         }
     }
 
