@@ -153,11 +153,11 @@ mod tests {
             DateTime::<FixedOffset>::from(Utc::now()),
         );
 
-        let first_result: Result<Inquiry, InquiryRepositoryError> =
+        let first_result: Result<InquiryId, InquiryRepositoryError> =
             repository.save(first_inquiry).await;
         assert!(first_result.is_ok());
 
-        let second_result: Result<Inquiry, InquiryRepositoryError> =
+        let second_result: Result<InquiryId, InquiryRepositoryError> =
             repository.save(second_inquiry).await;
         assert_eq!(second_result, Err(InquiryRepositoryError::Duplicate));
     }
