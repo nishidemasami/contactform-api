@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use domain::inquiry::{
     entity::Inquiry, repository::InquiryRepository, repository_error::InquiryRepositoryError,
+    value_object::InquiryId,
 };
 
 /// SeaORMを使用した問い合わせリポジトリ
@@ -40,7 +41,7 @@ impl InquiryRepository for SeaOrmInquiryRepository {
     ///
     /// - `execute_unprepared` ではなく `execute` でプレースホルダーを使用する
     /// - Aurora DSQLのINSERT専用ロール対応のため `RETURNING` 句を使用しない
-    async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError> {
+    async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError> {
         let id: Uuid = *inquiry.id().value();
         let name: &str = inquiry.name().value();
         let email: &str = inquiry.email().value();
@@ -87,7 +88,7 @@ impl InquiryRepository for SeaOrmInquiryRepository {
             }
         })?;
 
-        Ok(inquiry)
+        Ok(inquiry.id().clone())
     }
 }
 
@@ -127,7 +128,7 @@ mod tests {
             DateTime::<FixedOffset>::from(Utc::now()),
         );
 
-        let result: Result<Inquiry, InquiryRepositoryError> = repository.save(inquiry).await;
+        let result: Result<InquiryId, InquiryRepositoryError> = repository.save(inquiry).await;
         assert!(result.is_ok());
     }
 
