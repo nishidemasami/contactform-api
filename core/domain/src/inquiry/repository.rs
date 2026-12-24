@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 
 use async_trait::async_trait;
 
-use super::{entity::Inquiry, repository_error::InquiryRepositoryError};
+use super::{repository_error::InquiryRepositoryError, value_object::InquiryId};
 
 /// 問い合わせリポジトリトレイト
 ///
@@ -28,7 +28,7 @@ pub trait InquiryRepository: Send + Sync {
     ///
     /// ## 戻り値
     ///
-    /// - `Ok(Inquiry)`: 保存された問い合わせエンティティ
+    /// - `Ok(InquiryId)`: 保存された問い合わせのID
     /// - `Err(InquiryRepositoryError)`: リポジトリエラー
-    async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError>;
+    async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError>;
 }

@@ -157,7 +157,7 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use domain::inquiry::{entity::Inquiry, repository_error::InquiryRepositoryError};
+    use domain::inquiry::{entity::Inquiry, repository_error::InquiryRepositoryError, value_object::InquiryId};
 
     use super::*;
 
@@ -186,12 +186,12 @@ mod tests {
 
     #[async_trait]
     impl InquiryRepository for MockInquiryRepository {
-        async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError> {
+        async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError> {
             let err: Option<InquiryRepositoryError> = self.error_to_return.lock().unwrap().clone();
             if let Some(e) = err {
                 return Err(e);
             }
-            Ok(inquiry)
+            Ok(inquiry.id().clone())
         }
     }
 

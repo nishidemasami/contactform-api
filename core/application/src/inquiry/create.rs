@@ -62,7 +62,7 @@ impl CreateInquiryUsecase {
     ///
     /// - ドメインバリデーション失敗時は `InquiryRepository::save` を一切呼び出さない（不正データの永続化防止）
     /// - バリデーション評価順序は厳密に `name` → `email` → `message` の順とする
-    /// - リポジトリが返した保存済みエンティティのIDを欠損なく出力DTOへ転写する
+    /// - リポジトリが返した保存済み問い合わせIDを欠損なく出力DTOへ転写する
     pub async fn execute_with_metadata(
         &self,
         input: CreateInquiryInput,
@@ -76,10 +76,10 @@ impl CreateInquiryUsecase {
 
         let inquiry: Inquiry = Inquiry::new(id, name, email, message, created_at);
 
-        let saved: Inquiry = self.repository.save(inquiry).await?;
+        let saved_id: InquiryId = self.repository.save(inquiry).await?;
 
         Ok(CreateInquiryOutput {
-            id: *saved.id().value(),
+            id: *saved_id.value(),
         })
     }
 }
@@ -135,7 +135,7 @@ mod kani_proofs {
 
     #[async_trait]
     impl InquiryRepository for VerificationRepository {
-        async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError> {
+        async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError> {
             self.save_calls.fetch_add(1, Ordering::SeqCst);
 
             if let Some(expected_uuid) = self.expected_id {
@@ -146,7 +146,7 @@ mod kani_proofs {
                 return Err(err.clone());
             }
 
-            Ok(inquiry)
+            Ok(inquiry.id().clone())
         }
     }
 
@@ -249,17 +249,16 @@ mod kani_proofs {
         assert_eq!(output.id.as_u128(), raw_id.as_u128());
     }
 
-    /// 証明: リポジトリ層の全4種類のエラーバリアントが欠損・変質なく
+    /// 証明: リポジトリ層の全3種類のエラーバリアントが欠損・変質なく
     /// `CreateInquiryError::Repository` として伝播すること
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_usecase_propagates_all_repository_errors() {
         let selector: u8 = kani::any();
-        kani::assume(selector < 4);
+        kani::assume(selector < 3);
         let repo_err: InquiryRepositoryError = match selector {
             0 => InquiryRepositoryError::Duplicate,
-            1 => InquiryRepositoryError::NotFound,
-            2 => InquiryRepositoryError::Infrastructure,
+            1 => InquiryRepositoryError::Infrastructure,
             _ => InquiryRepositoryError::CorruptedData,
         };
 
@@ -316,12 +315,12 @@ mod tests {
 
     #[async_trait]
     impl InquiryRepository for MockInquiryRepository {
-        async fn save(&self, inquiry: Inquiry) -> Result<Inquiry, InquiryRepositoryError> {
+        async fn save(&self, inquiry: Inquiry) -> Result<InquiryId, InquiryRepositoryError> {
             let err: Option<InquiryRepositoryError> = self.error_to_return.lock().unwrap().clone();
             if let Some(e) = err {
                 return Err(e);
             }
-            Ok(inquiry)
+            Ok(inquiry.id().clone())
         }
     }
 
