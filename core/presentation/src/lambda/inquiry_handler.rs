@@ -35,7 +35,6 @@ use crate::{
 const fn map_repository_error_kind(error: &InquiryRepositoryError) -> RepositoryFailureKind {
     match error {
         InquiryRepositoryError::Duplicate => RepositoryFailureKind::Duplicate,
-        InquiryRepositoryError::NotFound => RepositoryFailureKind::NotFound,
         InquiryRepositoryError::Infrastructure => RepositoryFailureKind::Infrastructure,
         InquiryRepositoryError::CorruptedData => RepositoryFailureKind::CorruptedData,
     }
