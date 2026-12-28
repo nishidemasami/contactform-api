@@ -11,10 +11,6 @@ pub enum InquiryRepositoryError {
     #[error("inquiry already exists")]
     Duplicate,
 
-    /// 見つからないエラー
-    #[error("inquiry not found")]
-    NotFound,
-
     /// インフラエラー
     #[error("infrastructure error")]
     Infrastructure,
