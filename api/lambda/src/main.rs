@@ -157,7 +157,9 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use domain::inquiry::{entity::Inquiry, repository_error::InquiryRepositoryError, value_object::InquiryId};
+    use domain::inquiry::{
+        entity::Inquiry, repository_error::InquiryRepositoryError, value_object::InquiryId,
+    };
 
     use super::*;
 

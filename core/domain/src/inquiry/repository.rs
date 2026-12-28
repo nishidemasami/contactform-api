@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 
 use async_trait::async_trait;
 
-use super::{repository_error::InquiryRepositoryError, value_object::InquiryId};
+use super::{entity::Inquiry, repository_error::InquiryRepositoryError, value_object::InquiryId};
 
 /// 問い合わせリポジトリトレイト
 ///
